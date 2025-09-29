@@ -1,0 +1,635 @@
+<!-- 
+    Flashkicks Game: Error-Proofed version.
+    Ensures safe loading of Firebase global variables to prevent execution errors.
+-->
+
+<!-- 1. STYLES -->
+<style>
+    /* Loading the required retro font */
+    @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+    .flashkicks-embed-wrapper {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        margin: 10px auto; 
+        width: 100%;
+        max-width: 450px; 
+        box-sizing: border-box;
+        padding: 0 10px; 
+    }
+    
+    #game-container {
+        position: relative;
+        width: 100%;
+        max-width: 450px; 
+        aspect-ratio: 9 / 16; 
+        box-shadow: 0 0 20px 5px rgba(255, 0, 255, 0.7);
+        border: 4px solid #ff00ff;
+        border-radius: 8px;
+        overflow: hidden;
+        background-color: #000; 
+        font-family: 'Press Start 2P', monospace;
+        color: white;
+        user-select: none;
+        touch-action: manipulation;
+    }
+
+    #game-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        background-color: #000;
+    }
+
+    .overlay {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        text-align: center;
+        pointer-events: none;
+        z-index: 10;
+    }
+
+    .overlay-text {
+        background-color: rgba(0, 0, 0, 0.95);
+        padding: 20px;
+        border: 4px solid #ff00ff;
+        box-shadow: 0 0 15px #ff00ff;
+        border-radius: 8px;
+        pointer-events: auto;
+        max-width: 80%;
+    }
+
+    .title {
+        color: #ff00ff;
+        font-size: 1.5rem;
+        margin-bottom: 20px;
+        animation: pulse 1.5s infinite alternate;
+    }
+
+    .button {
+        background-color: #33ff33;
+        color: #000;
+        padding: 10px 20px;
+        margin-top: 20px;
+        border: 3px solid #000;
+        border-radius: 4px;
+        font-size: 1rem;
+        cursor: pointer;
+        box-shadow: 0 5px 0 #00aa00;
+        transition: all 0.1s;
+    }
+
+    .button:active {
+        box-shadow: 0 2px 0 #00aa00;
+        transform: translateY(3px);
+    }
+    
+    #player-name-input {
+        background-color: #fff;
+        border: 2px solid #ff00ff;
+        color: #000;
+        padding: 8px;
+        font-size: 0.8rem;
+        width: 100%;
+        max-width: 250px;
+        margin-top: 10px;
+        box-sizing: border-box;
+        text-align: center;
+    }
+
+    #score-display {
+        position: absolute;
+        top: 10px;
+        left: 0;
+        width: 100%;
+        text-align: center;
+        font-size: 1.5rem;
+        color: white;
+        text-shadow: 0 0 5px #ff00ff;
+        z-index: 5;
+    }
+
+    #leaderboard {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        background-color: rgba(0, 0, 0, 0.8);
+        padding: 10px 5px;
+        font-size: 0.7rem;
+        max-height: 40%;
+        overflow-y: auto;
+        border-top: 2px solid #33ff33;
+        box-shadow: 0 0 10px #33ff33;
+        z-index: 5;
+    }
+
+    #leaderboard h3 {
+        color: #33ff33;
+        text-align: center;
+        margin: 0 0 5px 0;
+        font-size: 0.8rem;
+    }
+
+    #leaderboard ol {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+    }
+
+    #leaderboard li {
+        display: flex;
+        justify-content: space-between;
+        padding: 3px 10px;
+        border-bottom: 1px dashed #555;
+    }
+
+    .current-user-score {
+        color: #ffdd00;
+        font-weight: bold;
+    }
+
+    @media (max-width: 400px) {
+        .title { font-size: 1.2rem; }
+        .button { font-size: 0.9rem; }
+        #score-display { font-size: 1.2rem; }
+        #leaderboard { font-size: 0.6rem; }
+    }
+</style>
+
+<!-- 2. FIREBASE & LEADERBOARD LOGIC (Module Script) -->
+<script type="module">
+    // Import necessary Firebase modules
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, addDoc, onSnapshot, collection, query, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    
+    // Safety check for global variables before defining functions
+    // If the canvas environment hasn't defined them, we use safe fallbacks.
+    if (typeof window.__firebase_config === 'undefined') {
+        window.__firebase_config = '{}';
+    }
+    if (typeof window.__app_id === 'undefined') {
+        window.__app_id = 'default-app-id';
+    }
+    if (typeof window.__initial_auth_token === 'undefined') {
+        window.__initial_auth_token = null;
+    }
+
+    window.isLeaderboardEnabled = false;
+
+    // --- Firebase Initialization ---
+    window.initFirebase = async () => {
+        try {
+            const configString = window.__firebase_config;
+            const firebaseConfig = JSON.parse(configString);
+            
+            // Check if the configuration is valid (e.g., has an apiKey)
+            if (!firebaseConfig || !firebaseConfig.apiKey) {
+                console.warn("Firebase configuration incomplete. Leaderboard disabled.");
+                window.updateLeaderboardDisplay([]);
+                return;
+            }
+
+            window.isLeaderboardEnabled = true;
+            window.app = initializeApp(firebaseConfig);
+            window.db = getFirestore(window.app);
+            window.auth = getAuth(window.app);
+            window.appId = window.__app_id;
+
+            // Authentication
+            const initialAuthToken = window.__initial_auth_token;
+            if (initialAuthToken) {
+                await signInWithCustomToken(window.auth, initialAuthToken);
+            } else {
+                await signInAnonymously(window.auth);
+            }
+
+            // Auth State Listener setup
+            onAuthStateChanged(window.auth, (user) => {
+                if (user) {
+                    window.userId = user.uid;
+                } else {
+                    window.userId = crypto.randomUUID(); // Anonymous fallback
+                }
+                window.startLeaderboardListener();
+            });
+
+        } catch (error) {
+            console.error("Firebase Initialization Critical Error:", error);
+            window.isLeaderboardEnabled = false;
+            window.updateLeaderboardDisplay([]);
+        }
+    };
+
+    // --- Save Score Function (Global) ---
+    window.saveScoreToLeaderboard = async (playerName, finalScore) => {
+        if (!window.isLeaderboardEnabled || !window.db || !window.userId) {
+            return;
+        }
+
+        const leaderboardRef = collection(window.db, 'artifacts', window.appId, 'public', 'data', 'flashkicks_leaderboard');
+        
+        try {
+            await addDoc(leaderboardRef, {
+                userId: window.userId,
+                name: playerName,
+                score: finalScore,
+                timestamp: serverTimestamp()
+            });
+        } catch (error) {
+            console.error("Error writing score:", error);
+        }
+    };
+
+    // --- Leaderboard Listener (Global) ---
+    window.startLeaderboardListener = () => {
+        if (!window.isLeaderboardEnabled || !window.db) {
+            return;
+        }
+
+        const leaderboardRef = collection(window.db, 'artifacts', window.appId, 'public', 'data', 'flashkicks_leaderboard');
+        const q = query(leaderboardRef, limit(100));
+
+        onSnapshot(q, (snapshot) => {
+            const scores = [];
+            const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
+            
+            snapshot.forEach((doc) => {
+                const data = doc.data();
+                if (data.timestamp) {
+                    const timestampMs = data.timestamp.toDate().getTime();
+                    if (timestampMs > oneDayAgo) {
+                         scores.push({
+                            id: doc.id,
+                            userId: data.userId,
+                            name: data.name,
+                            score: data.score,
+                            timestamp: data.timestamp.toDate()
+                        });
+                    }
+                }
+            });
+
+            scores.sort((a, b) => {
+                if (b.score !== a.score) {
+                    return b.score - a.score;
+                }
+                return a.timestamp.getTime() - b.timestamp.getTime();
+            });
+
+            window.updateLeaderboardDisplay(scores.slice(0, 10));
+        }, (error) => {
+            console.error("Leaderboard snapshot error:", error);
+        });
+    };
+
+    // --- Update DOM Display (Global) ---
+    window.updateLeaderboardDisplay = (scores) => {
+        const ol = document.querySelector('#leaderboard ol');
+        if (!ol) return;
+        ol.innerHTML = '';
+
+        if (!window.isLeaderboardEnabled) {
+             const li = document.createElement('li');
+             li.textContent = 'Leaderboard Disabled.';
+             ol.appendChild(li);
+             return;
+        }
+
+        if (scores.length === 0) {
+             const li = document.createElement('li');
+             li.textContent = 'No scores yet.';
+             ol.appendChild(li);
+             return;
+        }
+
+        scores.forEach((item, index) => {
+            const li = document.createElement('li');
+            li.innerHTML = `
+                <span>${index + 1}. ${item.name || 'ANON'}</span>
+                <span>${item.score}</span>
+            `;
+            if (window.userId && item.userId === window.userId) {
+                li.classList.add('current-user-score');
+            }
+            ol.appendChild(li);
+        });
+    };
+
+    // Call initialization when module is loaded
+    window.initFirebase();
+</script>
+
+<!-- 3. GAME CONTAINER (HTML) -->
+<div class="flashkicks-embed-wrapper">
+    <div id="game-container">
+        <canvas id="game-canvas"></canvas>
+
+        <!-- Overlay for Start/Game Over screen/Name Input -->
+        <div id="game-overlay" class="overlay">
+            <div id="overlay-content" class="overlay-text">
+                <div class="title">FLASHKICKS</div>
+                <p id="overlay-message">Enter your name:</p>
+                <input type="text" id="player-name-input" placeholder="Your Name" maxlength="15">
+                <p id="final-score" style="display:none; color: #ffdd00; font-size: 0.9rem; margin-top: 15px;"></p>
+                <button id="start-button" class="button">START GAME</button>
+            </div>
+        </div>
+        
+        <!-- Score Display -->
+        <div id="score-display">0</div>
+
+        <!-- Leaderboard Display -->
+        <div id="leaderboard">
+            <h3>24-HOUR RANKING</h3>
+            <ol>
+                <li>Loading list...</li>
+            </ol>
+        </div>
+    </div>
+</div>
+
+<!-- 4. JAVASCRIPT GAME LOGIC (Standard Script) -->
+<script>
+    // --- Game Setup ---
+    const canvas = document.getElementById('game-canvas');
+    const ctx = canvas.getContext('2d');
+    const container = document.getElementById('game-container');
+    const overlay = document.getElementById('game-overlay');
+    const overlayContent = document.getElementById('overlay-content');
+    const scoreDisplay = document.getElementById('score-display');
+    const finalScoreDisplay = document.getElementById('final-score');
+    const startButton = document.getElementById('start-button');
+    const nameInput = document.getElementById('player-name-input');
+    const overlayMessage = document.getElementById('overlay-message');
+    
+    // Game Constants
+    const GRAVITY = 0.5;
+    const JUMP_STRENGTH = -8;
+    const BASE_OBSTACLE_SPEED = 3.5; 
+    const OBSTACLE_WIDTH = 50;
+    const OBSTACLE_GAP_HEIGHT = 160; 
+    const OBSTACLE_INTERVAL = 1400; 
+
+    // Game State Variables
+    let isPlaying = false;
+    let score = 0;
+    let playerY, playerVelocity;
+    let obstacles = [];
+    let lastObstacleTime = 0;
+    let animationFrameId;
+    let currentObstacleSpeed = BASE_OBSTACLE_SPEED;
+    const playerSize = 30; 
+    const playerX = 50;
+    const playerEmoji = '👟'; 
+
+    function setCanvasSize() {
+        canvas.width = container.clientWidth;
+        canvas.height = container.clientHeight;
+        playerY = canvas.height / 2; 
+        if (!isPlaying) {
+             draw(); 
+        }
+    }
+
+    function initializeGame() {
+        const playerName = nameInput.value.trim() || 'ANON';
+        if (playerName.length > 15) {
+             nameInput.value = playerName.substring(0, 15);
+        }
+        
+        setCanvasSize();
+        
+        playerY = canvas.height / 2;
+        playerVelocity = 0;
+        score = 0;
+        currentObstacleSpeed = BASE_OBSTACLE_SPEED;
+        scoreDisplay.textContent = score;
+        obstacles = [];
+        lastObstacleTime = performance.now();
+        
+        overlay.style.display = 'none';
+        overlay.style.pointerEvents = 'none';
+
+        if (animationFrameId) {
+            cancelAnimationFrame(animationFrameId);
+        }
+        animationFrameId = requestAnimationFrame(gameLoop);
+    }
+
+    // --- Drawing Functions ---
+    function drawPlayer() {
+        ctx.font = `${playerSize}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.save();
+        ctx.translate(playerX, playerY);
+        ctx.rotate(playerVelocity * 0.05); 
+        ctx.fillText(playerEmoji, 0, 0);
+        ctx.restore();
+    }
+
+    function drawObstacles() {
+        ctx.fillStyle = '#33ff33';
+        ctx.strokeStyle = '#ff00ff';
+        ctx.lineWidth = 2;
+
+        obstacles.forEach(obs => {
+            // Draw top block
+            ctx.fillRect(obs.x, 0, OBSTACLE_WIDTH, obs.gapY - OBSTACLE_GAP_HEIGHT / 2);
+            ctx.strokeRect(obs.x, 0, OBSTACLE_WIDTH, obs.gapY - OBSTACLE_GAP_HEIGHT / 2);
+
+            // Draw bottom block
+            ctx.fillRect(obs.x, obs.gapY + OBSTACLE_GAP_HEIGHT / 2, OBSTACLE_WIDTH, canvas.height - (obs.gapY + OBSTACLE_GAP_HEIGHT / 2));
+            ctx.strokeRect(obs.x, obs.gapY + OBSTACLE_GAP_HEIGHT / 2, OBSTACLE_WIDTH, canvas.height - (obs.gapY + OBSTACLE_GAP_HEIGHT / 2));
+        });
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        drawObstacles();
+        drawPlayer();
+    }
+
+    // --- Update Logic ---
+    function update(timestamp) {
+        if (!isPlaying) return;
+
+        // Dynamic Speed Adjustment (Increase speed every 5 points)
+        currentObstacleSpeed = BASE_OBSTACLE_SPEED + Math.floor(score / 5) * 0.5;
+
+        // 1. Player Movement (Gravity)
+        playerVelocity += GRAVITY;
+        playerY += playerVelocity;
+
+        // 2. Obstacle Generation
+        if (timestamp - lastObstacleTime > OBSTACLE_INTERVAL) {
+            const verticalBuffer = 50; 
+            const maxGapY = canvas.height - OBSTACLE_GAP_HEIGHT / 2 - verticalBuffer;
+            const minGapY = OBSTACLE_GAP_HEIGHT / 2 + verticalBuffer;
+            const gapY = Math.random() * (maxGapY - minGapY) + minGapY;
+
+            obstacles.push({
+                x: canvas.width,
+                gapY: gapY,
+                passed: false
+            });
+            lastObstacleTime = timestamp;
+        }
+
+        // 3. Update Obstacle Position and Scoring
+        obstacles = obstacles.map(obs => {
+            obs.x -= currentObstacleSpeed; 
+
+            if (obs.x + OBSTACLE_WIDTH < playerX && !obs.passed) {
+                obs.passed = true;
+                score++;
+                scoreDisplay.textContent = score;
+            }
+            return obs;
+        }).filter(obs => obs.x > -OBSTACLE_WIDTH); 
+
+        // 4. Check for Collisions
+        if (checkCollision()) {
+            gameOver();
+            return;
+        }
+    }
+
+    function checkCollision() {
+        const hitBoxVerticalOffset = playerSize / 3;
+
+        // Floor and Ceiling Check
+        if (playerY + hitBoxVerticalOffset > canvas.height || playerY - hitBoxVerticalOffset < 0) {
+            return true;
+        }
+
+        // Obstacle Check
+        const playerHitbox = {
+            left: playerX - playerSize * 0.3,
+            right: playerX + playerSize * 0.3,
+            top: playerY - playerSize * 0.3,
+            bottom: playerY + playerSize * 0.3
+        };
+
+        for (const obs of obstacles) {
+            const obsLeft = obs.x;
+            const obsRight = obs.x + OBSTACLE_WIDTH;
+            const obsTopClearance = obs.gapY - OBSTACLE_GAP_HEIGHT / 2;
+            const obsBottomStart = obs.gapY + OBSTACLE_GAP_HEIGHT / 2;
+
+            if (playerHitbox.right > obsLeft && playerHitbox.left < obsRight) {
+                if (playerHitbox.top < obsTopClearance || playerHitbox.bottom > obsBottomStart) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function jump() {
+        if (isPlaying) {
+            playerVelocity = JUMP_STRENGTH;
+        }
+    }
+
+    // --- Game State Management ---
+    function gameLoop(timestamp) {
+        if (!isPlaying) return;
+        update(timestamp);
+        draw();
+        animationFrameId = requestAnimationFrame(gameLoop);
+    }
+
+    function startGame() {
+        const playerName = nameInput.value.trim();
+        if (playerName === '') {
+             overlayMessage.textContent = 'Please enter a name!';
+             return;
+        }
+        if (!isPlaying) {
+            isPlaying = true;
+            initializeGame();
+        }
+    }
+
+    function gameOver() {
+        isPlaying = false;
+        cancelAnimationFrame(animationFrameId);
+
+        // Save score to the leaderboard (calls the global function defined in the module script)
+        const playerName = nameInput.value.trim() || 'ANON';
+        if (window.saveScoreToLeaderboard) {
+            window.saveScoreToLeaderboard(playerName, score);
+        }
+
+        // Show Game Over screen
+        finalScoreDisplay.textContent = `Your Score: ${score}`;
+        finalScoreDisplay.style.display = 'block';
+        startButton.textContent = 'PLAY AGAIN';
+        nameInput.style.display = 'block';
+        overlayMessage.textContent = 'GAME OVER! Enter your name:';
+        
+        overlayContent.querySelector('.title').textContent = 'GAME OVER';
+        overlay.style.display = 'flex';
+        overlay.style.pointerEvents = 'auto'; 
+    }
+
+    // --- Event Listeners ---
+    container.addEventListener('click', (e) => {
+        if (isPlaying && e.target.id === 'game-canvas') {
+            jump();
+        }
+    });
+
+    container.addEventListener('touchstart', (e) => {
+        if (e.target.id === 'game-canvas') {
+            e.preventDefault(); 
+        }
+
+        if (isPlaying && (e.target.id === 'game-canvas' || e.target.id === 'game-container')) {
+            e.preventDefault();
+            jump();
+        }
+    }, { passive: false });
+
+    startButton.addEventListener('click', () => {
+        overlayContent.querySelector('.title').textContent = 'FLASHKICKS';
+        finalScoreDisplay.style.display = 'none';
+        nameInput.style.display = 'none';
+        overlayMessage.textContent = 'Click/Tap to Jump!';
+        startGame();
+    });
+    
+    // Initial setup on window load
+    window.onload = function () {
+        setCanvasSize(); 
+        draw(); 
+        overlay.style.display = 'flex';
+        overlay.style.pointerEvents = 'auto';
+        nameInput.focus();
+        window.addEventListener('resize', setCanvasSize); 
+    }
+
+</script>
+{% schema %}
+{
+  "name": "Flashkicks Game Section (Leaderboard)",
+  "settings": [],
+  "presets": [
+    {
+      "name": "Flashkicks Game (Leaderboard)",
+      "category": "Custom Content"
+    }
+  ]
+}
+{% endschema %}
